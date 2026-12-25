@@ -7540,6 +7540,7 @@ canvas {
       } catch (error) {
         console.error('Error updating transaction:', error);
         showToast('Error al actualizar transacción', 'error');
+        throw error;
       }
     }
 
@@ -7551,15 +7552,16 @@ canvas {
       } catch (error) {
         console.error('Error deleting transaction:', error);
         showToast('Error al eliminar transacción', 'error');
+        throw error;
       }
     }
 
     // index.html: Función de filtrado con lógica de privacidad
-    async function getTransactionsByMonth(month, type = null) {
+    async function getTransactionsByMonth(month, type = null, year = currentYear) {
       const data = await getData();
       return data.transactions.filter(t => {
         const txnMonth = new Date(t.date).getMonth();
-        const matchesMonth = txnMonth === month;
+        const matchesMonth = txnMonth === month && new Date(t.date).getFullYear() === year;
         const matchesType = type ? t.type === type : true;
         
         if (!matchesMonth || !matchesType) return false;
@@ -7724,16 +7726,16 @@ canvas {
     }
 
     // 4. CÁLCULOS DEL MES ACTUAL (INGRESOS, GASTOS REALES E INVERSIÓN)
-    const monthIncome = (await getTransactionsByMonth(currentMonthIndex, 'ingresos'))
+    const monthIncome = (await getTransactionsByMonth(currentMonthIndex, 'ingresos', currentYear))
         .reduce((sum, t) => sum + parseFloat(t.amount || 0), 0);
-    const gastosPersonalesSolo = (await getTransactionsByMonth(currentMonthIndex, 'gastos_personales'))
+    const gastosPersonalesSolo = (await getTransactionsByMonth(currentMonthIndex, 'gastos_personales', currentYear))
         .reduce((sum, t) => sum + parseFloat(t.amount || 0), 0);
     
     const monthContribData = data.contributions.find(c => c.month === monthKey);
     const miAportacion = monthContribData ? parseFloat(monthContribData.my || 0) : 0;
     const monthExpenses = gastosPersonalesSolo + miAportacion;
     
-    const monthInvestments = (await getTransactionsByMonth(currentMonthIndex, 'inversiones'))
+    const monthInvestments = (await getTransactionsByMonth(currentMonthIndex, 'inversiones', currentYear))
         .reduce((sum, t) => sum + parseFloat(t.amount || 0), 0);
 
     // --- LÓGICA DE LA BARRA DE FLUJO (CON FILTRO BLINDADO) ---
@@ -8158,8 +8160,9 @@ async function renderTable(type) {
         
         <div style="text-align: right;">
           <div style="font-size: 16px; font-weight: 800; color: ${t.type === 'ingresos' ? 'var(--green)' : 'var(--red)'};">
-            ${t.type === 'ingresos' ? '+' : '-'}${formatCurrency(t.amount)}
+            ${t.type === 'ingresos' ? '+' : '-'}${formatCurrency(t.grossAmount ?? t.amount)}
           </div>
+          ${t.repaymentAmount ? `<div style="font-size:10px;color:var(--text-secondary)">Neto ${formatCurrency(t.amount)} · recuperado ${formatCurrency(t.repaymentAmount)}</div>` : ''}
           <div style="display: flex; gap: 8px; justify-content: flex-end;">
             <button class="action-btn" onclick="handleEditTransaction('${t.id}')" style="font-size: 10px; margin-top: 4px; padding: 0;">Editar</button>
             <button class="action-btn delete" onclick="handleConfirmDelete('${t.id}')" style="font-size: 10px; margin-top: 4px; padding: 0;">Eliminar</button>
@@ -8502,7 +8505,7 @@ async function editTransaction(id) {
   document.getElementById('modal-title').textContent = 'Editar Movimiento';
   document.getElementById('txn-date').value = txn.date;
   document.getElementById('txn-description').value = txn.description;
-  document.getElementById('txn-amount').value = txn.amount;
+  document.getElementById('txn-amount').value = txn.grossAmount ?? txn.amount;
   document.getElementById('txn-category').value = txn.category;
   document.getElementById('txn-account').value = txn.account;
 
@@ -8597,7 +8600,7 @@ async function editTransaction(id) {
       category: document.getElementById('txn-category').value,
       account: document.getElementById('txn-account').value,
       amount: amount,
-      file_url: fileUrl, // <--- COMA AÑADIDA AQUÍ
+      file_url: fileUrl || (editingId ? (await getData()).transactions.find(t=>t.id===editingId)?.file_url : null) || null,
       travel_id: document.getElementById('txn-travel-id')?.value || null,
       travel_category_name: document.getElementById('txn-travel-cat')?.value || null
     };
@@ -9076,10 +9079,10 @@ async function showPersonalExpensesBreakdown() {
     const monthKey = `${currentMonthIndex}-${currentYear}`;
 
     // 1. RECALCULAR DATOS DE FLUJO PERSONAL
-    const personalIncome = (await getTransactionsByMonth(currentMonthIndex, 'ingresos'))
+    const personalIncome = (await getTransactionsByMonth(currentMonthIndex, 'ingresos', currentYear))
         .reduce((s, t) => s + parseFloat(t.amount || 0), 0);
 
-    const personalExpenses = (await getTransactionsByMonth(currentMonthIndex, 'gastos_personales'))
+    const personalExpenses = (await getTransactionsByMonth(currentMonthIndex, 'gastos_personales', currentYear))
         .reduce((s, t) => s + parseFloat(t.amount || 0), 0);
 
     // Buscamos tu aportación específica (los 284,77€ aprox)
@@ -9521,34 +9524,35 @@ async function updateAccountBalance(accountName, initialBalance) {
   }
 }
 
-async function calculateAccountBalance(accountName, targetMonth = null) {
+async function calculateAccountBalance(accountName, targetMonth = null, targetYear = currentYear) {
   const data = await getData();
   const account = data.accounts.find(a => a.name === accountName);
   if (!account) return 0;
   
   const initial = parseFloat(account.initialBalance || account.initial_balance || 0);
   let validTransactions = data.transactions.filter(t => t.account === accountName);
-  let validTransfers = (data.transfers || []);
+    let validTransfers = (data.transfers || []);
 
   if (targetMonth !== null) {
     validTransactions = validTransactions.filter(t => {
       const d = new Date(t.date);
       // Permitimos cualquier año anterior, pero si es el año actual, limitamos por mes
-      if (d.getFullYear() < currentYear) return true;
-      return d.getFullYear() === currentYear && d.getMonth() <= targetMonth;
+      if (d.getFullYear() < targetYear) return true;
+      return d.getFullYear() === targetYear && d.getMonth() <= targetMonth;
     });
     
     validTransfers = validTransfers.filter(t => {
       const d = new Date(t.date);
-      if (d.getFullYear() < currentYear) return true;
-      return d.getFullYear() === currentYear && d.getMonth() <= targetMonth;
+      if (d.getFullYear() < targetYear) return true;
+      return d.getFullYear() === targetYear && d.getMonth() <= targetMonth;
     });
   }
   // ... resto del cálculo de sumas igual ...
   
   const transTotal = validTransactions.reduce((sum, t) => {
     const isIncome = t.type === 'ingreso' || t.type === 'ingresos';
-    return isIncome ? sum + parseFloat(t.amount || 0) : sum - parseFloat(t.amount || 0);
+    const gross = parseFloat(t.grossAmount ?? t.amount ?? 0);
+    return isIncome ? sum + gross : sum - gross;
   }, 0);
   
   const transferTotal = validTransfers.reduce((sum, t) => {
@@ -9566,7 +9570,8 @@ async function calculateAccountBalance(accountName, targetMonth = null) {
       .reduce((sum, h) => sum + parseFloat(h.currentValue || 0), 0);
   }
   
-  return initial + transTotal + transferTotal;
+  const repaid=(data.receivablePayments||[]).filter(p=>p.account===accountName&&(targetMonth===null||p.payment_date.slice(0,7)<=`${targetYear}-${String(targetMonth+1).padStart(2,'0')}`)).reduce((sum,p)=>sum+Number(p.amount||0),0);
+  return initial + transTotal + transferTotal + repaid;
 }
 
 // Render Accounts View
@@ -9731,10 +9736,10 @@ async function renderAccountTables(data, accountEntries, filterAccount) {
 
     const movEl = document.getElementById('account-movements-table');
     if (movEl) {
-        let movs = data.transactions;
+        let movs = [...data.transactions,...(data.receivablePayments||[]).map(p=>({date:p.payment_date,description:'Devolución de gasto',category:'Devolución · no es ingreso',account:p.account,amount:Number(p.amount),type:'devolucion'}))];
         if (filterAccount) movs = movs.filter(t => t.account === filterAccount);
         movEl.innerHTML = movs.length === 0 ? '<tr><td colspan="5" style="text-align:center; padding:20px;">Sin movimientos</td></tr>' :
-            movs.sort((a,b) => new Date(b.date) - new Date(a.date)).slice(0,30).map(m => `<tr><td>${formatDate(m.date)}</td><td>${m.description}</td><td>${m.category}</td><td>${m.account}</td><td style="color:${m.type==='ingresos'?'var(--green)':'var(--red)'}">${formatCurrency(m.amount)}</td></tr>`).join('');
+            movs.sort((a,b) => new Date(b.date) - new Date(a.date)).slice(0,30).map(m => `<tr><td>${formatDate(m.date)}</td><td>${cf329Esc(m.description)}${m.repaymentAmount?` <small>(neto ${formatCurrency(m.amount)})</small>`:''}</td><td>${cf329Esc(m.category)}</td><td>${cf329Esc(m.account)}</td><td style="color:${m.type==='ingresos'||m.type==='devolucion'?'var(--green)':'var(--red)'}">${formatCurrency(m.grossAmount??m.amount)}</td></tr>`).join('');
     }
 }
 
@@ -11569,8 +11574,8 @@ async function calculatePatrimonyEndOfMonth(month) {
   
   // Get all transactions for this month from included accounts
   const transactions = data.transactions.filter(t => {
-    const txnMonth = new Date(t.date).getMonth();
-    return txnMonth === month && includedAccounts.includes(t.account);
+    const date = new Date(t.date);
+    return date.getMonth() === month && date.getFullYear() === currentYear && includedAccounts.includes(t.account);
   });
   
   // Calculate net movement
@@ -11580,7 +11585,7 @@ async function calculatePatrimonyEndOfMonth(month) {
   
   const gastos = transactions
     .filter(t => t.type === 'gastos_personales' || t.type === 'gastos_compartidos')
-    .reduce((sum, t) => sum + parseFloat(t.amount), 0);
+    .reduce((sum, t) => sum + parseFloat(t.grossAmount ?? t.amount), 0);
   
   const inversiones = transactions
     .filter(t => t.type === 'inversiones')
@@ -11588,8 +11593,8 @@ async function calculatePatrimonyEndOfMonth(month) {
   
   // Net transfers between included and excluded accounts
   const transfers = (data.transfers || []).filter(t => {
-    const txnMonth = new Date(t.date).getMonth();
-    return txnMonth === month;
+    const date = new Date(t.date);
+    return date.getMonth() === month && date.getFullYear() === currentYear;
   });
   
   let netTransfers = 0;
@@ -11618,7 +11623,8 @@ async function calculatePatrimonyEndOfMonth(month) {
     }
   }
   
-  return startPatrimony + ingresos - gastos - inversiones + netTransfers + contributions;
+  const repayments = (data.receivablePayments||[]).filter(p=>{const d=new Date(p.payment_date);return d.getMonth()===month&&d.getFullYear()===currentYear&&includedAccounts.includes(p.account);}).reduce((sum,p)=>sum+Number(p.amount||0),0);
+  return startPatrimony + ingresos - gastos - inversiones + netTransfers + contributions + repayments;
 }
 
 /**
@@ -11670,9 +11676,7 @@ function saveMonthlyPatrimonySnapshot(month) {
       let balanceAtSelectedMonth = await calculateAccountBalance(acc.name, currentMonth);
 
       // Saldo al inicio (mes anterior)
-      let startOfSelectedMonth = currentMonth > 0 
-        ? await calculateAccountBalance(acc.name, currentMonth - 1)
-        : parseFloat(acc.initialBalance || 0);
+      let startOfSelectedMonth = await calculateAccountBalance(acc.name, currentMonth > 0 ? currentMonth - 1 : 11, currentMonth > 0 ? currentYear : currentYear - 1);
 
       return { 
         name: acc.name, 
@@ -12280,7 +12284,7 @@ async function renderBudgetsView() {
   }
 
   // Filtrar transacciones del mes actual para comparar con el presupuesto
-  const currentMonthTxns = data.transactions.filter(t => new Date(t.date).getMonth() === currentMonth);
+  const currentMonthTxns = data.transactions.filter(t => { const d = new Date(t.date); return d.getMonth() === currentMonth && d.getFullYear() === currentYear; });
 
   // Cambiamos el contenedor a un grid
   container.className = "budget-grid";
@@ -12754,7 +12758,7 @@ async function checkBudgetAlerts() {
     
     if (!budgets.length) return;
 
-    const currentMonthTxns = data.transactions.filter(t => new Date(t.date).getMonth() === currentMonth);
+    const currentMonthTxns = data.transactions.filter(t => { const d = new Date(t.date); return d.getMonth() === currentMonth && d.getFullYear() === currentYear; });
     let alertsHTML = '';
 
     budgets.forEach(b => {
@@ -17845,7 +17849,7 @@ function getPublicPrioColors(prio) {
   const renderMobileMoreV257Wallet=renderMobileMore;
   renderMobileMore=function(){renderMobileMoreV257Wallet();cf257GetWalletPending().then(pending=>{const panel=document.querySelector('.cf207-page .cf207-panel');if(!panel||panel.querySelector('.cf257-profile-wallet'))return;panel.insertAdjacentHTML('beforeend',`<button class="cf207-row cf257-profile-wallet" onclick="cf257OpenPending()"><span class="cf207-icon" style="background:#eff1ee;color:#3c4b43"><i class="fab fa-apple"></i></span><span class="cf207-row-main"><span class="cf207-row-title">Pagos de Apple Wallet ${cf257PendingBadge(pending.length)}</span><span class="cf207-row-sub">${pending.length?'Tienes pagos pendientes de validar':'Configura la captura automática con Atajos'}</span></span><i class="fas fa-chevron-right"></i></button>`);});};
   /* v2.5.47 — Marcas vectoriales nítidas, sin favicons. */
-const CF_APP_VERSION='v2.6.34';
+const CF_APP_VERSION='v2.6.37';
   document.head.insertAdjacentHTML('beforeend', `<style>.cf262-brand img{image-rendering:auto;filter:contrast(1.08) saturate(1.12)}.cf262-fallback{opacity:1!important;color:#334138!important}.no-attachment-icon.cf263-merchant-slot{opacity:1!important;color:#334138!important}@media(min-width:769px){.no-attachment-icon.cf263-merchant-slot{background:#fff!important;box-shadow:0 1px 4px rgba(35,47,38,.09)!important}.no-attachment-icon.cf263-merchant-slot .cf262-fallback{font-size:14px!important}.cf265-desktop-version{margin:30px 4px 14px;text-align:center;color:#a0a7a0;font-size:10px;font-weight:800;letter-spacing:.5px}}@media(max-width:768px){.cf265-mobile-version{margin:26px 0 calc(22px + env(safe-area-inset-bottom,0px));text-align:center;color:#9ca49d;font-size:10px;font-weight:800;letter-spacing:.55px}.cf262-brand img{padding:2px!important}}</style>`);
   const renderSettingsViewV265=renderSettingsView;
   renderSettingsView=async function(){const output=await renderSettingsViewV265();if(window.innerWidth>768){const root=document.getElementById('settings-view');if(root&&!root.querySelector('.cf265-desktop-version'))root.insertAdjacentHTML('beforeend',`<div class="cf265-desktop-version">Control Financiero · ${CF_APP_VERSION}</div>`);}return output;};
@@ -18570,7 +18574,7 @@ const CF_APP_VERSION='v2.6.34';
     await openContributionModalV291();const origin=document.getElementById('contribution-origin'),date=document.getElementById('contribution-date');if(!origin||!date)return;
     origin.innerHTML=`<option value="my">Yo (${cf291PersonName()})</option><option value="partner">Mi pareja (${cf291PartnerName()})</option><option value="other">Aportación externa</option>`;origin.value='my';
     let period=document.getElementById('contribution-period');if(!period){const row=document.createElement('div');row.className='form-row';row.innerHTML=`<div class="form-group"><label for="contribution-period">Para gastos de *</label><input type="month" class="form-input" id="contribution-period" required><small class="cf291-period-note">La fecha de la transferencia se conserva; este campo organiza el mes compartido.</small></div>`;date.closest('.form-row')?.after(row);period=row.querySelector('input');}
-    const now=new Date();if(now.getDate()>=25)now.setMonth(now.getMonth()+1);period.value=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}`;await updateContributionFields();
+    const today=new Date(),now=new Date(today.getFullYear(),today.getMonth()+(today.getDate()>=25?1:0),1);period.value=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}`;await updateContributionFields();
   };
   updateContributionFields=async function(){
     const origin=document.getElementById('contribution-origin')?.value,sourceField=document.getElementById('source-account-field'),sourceSelect=document.getElementById('contribution-source');if(!sourceField||!sourceSelect)return;
@@ -18659,11 +18663,11 @@ const CF_APP_VERSION='v2.6.34';
     return scope==='personal'?[...transactions,...cf288ContributionItems(data,month,year)]:transactions;
   };
   const getTransactionsByMonthV292=getTransactionsByMonth;
-  getTransactionsByMonth=async function(month,type=null){
-    const items=await getTransactionsByMonthV292(month,type);
+  getTransactionsByMonth=async function(month,type=null,year=currentYear){
+    const items=await getTransactionsByMonthV292(month,type,year);
     if(type!=='ingresos')return items;
     return (await getData()).transactions.filter(item=>{
-      if(item.type!=='ingresos')return false;const period=cf292IncomePeriod(item);return period.month===month&&item.user_id===currentUser.id;
+      if(item.type!=='ingresos')return false;const period=cf292IncomePeriod(item);return period.month===month&&period.year===year&&item.user_id===currentUser.id;
     });
   };
   const cf277EscapeV292=cf277Escape;
@@ -18810,7 +18814,7 @@ const CF_APP_VERSION='v2.6.34';
     const home=document.querySelector('.cf2-home'),card=home?.querySelector('.cf249-activity .cf2-card');if(!card||!cf249HeroData)return;
     const data=cf249HeroData.data,items=[...(data.transactions||[]),...cf293ContributionItems(data)].map(item=>cf295IsDirectContribution(item)?{...item,type:'aportacion',isContribution:true,isDirectContribution:true,contributor:cf295ContributorName(item),description:`Pago directo común · ${item.category||'Gasto compartido'}`,destination:'Gastos compartidos'}:item).sort((a,b)=>new Date(b.date)-new Date(a.date)).slice(0,7),groups=[];
     items.forEach(item=>{const key=new Date(item.date).toDateString(),last=groups[groups.length-1];if(!last||last.key!==key)groups.push({key,label:cf249LabelForDate(item.date),items:[item]});else last.items.push(item);});
-    card.innerHTML=groups.length?groups.map(group=>`<div class="cf249-date-group"><div class="cf249-date-label">${group.label}</div>${group.items.map(item=>{const contribution=item.isContribution||item.type==='aportacion',income=isIncomeTxn(item),fallback=income?'💰':'🛒',icon=contribution?'<i class="fas fa-house-circle-check"></i>':cf262TransactionIcon(item,fallback),label=item.description||item.category||'Movimiento',sub=contribution?`${item.contributor||'Aportación'} · ${item.destination||'Gastos compartidos'}`:`${item.category||'Sin categoría'}${item.account?' · '+item.account:''}`,color=contribution?'#8a6fa9':income?'#5c9368':'var(--text-primary)';return `<div class="cf2-movement"><div class="cf2-movement-left"><div class="cf2-movement-icon" style="${contribution?'background:#f3effb;color:#8a6fa9':''}">${icon}</div><div><div class="cf2-movement-title">${cf277Escape(label)}</div><div class="cf2-movement-sub">${cf277Escape(sub)}</div></div></div><div class="cf2-movement-amount" style="color:${color}">${contribution?'↗':income?'+':'−'}${formatCurrency(Math.abs(Number(item.amount)||0))}</div></div>`;}).join('')}</div>`).join(''):'<div class="cf249-empty">Todavía no hay movimientos.</div>';
+    card.innerHTML=groups.length?groups.map(group=>`<div class="cf249-date-group"><div class="cf249-date-label">${group.label}</div>${group.items.map(item=>{const contribution=item.isContribution||item.type==='aportacion',income=isIncomeTxn(item),fallback=income?'💰':'🛒',icon=contribution?'<i class="fas fa-house-circle-check"></i>':cf262TransactionIcon(item,fallback),label=item.description||item.category||'Movimiento',sub=contribution?`${item.contributor||'Aportación'} · ${item.destination||'Gastos compartidos'}`:`${item.category||'Sin categoría'}${item.account?' · '+item.account:''}${item.repaymentAmount?' · neto '+formatCurrency(item.amount):''}`,color=contribution?'#8a6fa9':income?'#5c9368':'var(--text-primary)';return `<div class="cf2-movement"><div class="cf2-movement-left"><div class="cf2-movement-icon" style="${contribution?'background:#f3effb;color:#8a6fa9':''}">${icon}</div><div><div class="cf2-movement-title">${cf277Escape(label)}</div><div class="cf2-movement-sub">${cf277Escape(sub)}</div></div></div><div class="cf2-movement-amount" style="color:${color}">${contribution?'↗':income?'+':'−'}${formatCurrency(Math.abs(Number(item.grossAmount??item.amount)||0))}</div></div>`;}).join('')}</div>`).join(''):'<div class="cf249-empty">Todavía no hay movimientos.</div>';
   };
   const cf283OpenContributionCenterV295=cf283OpenContributionCenter;
   cf283OpenContributionCenter=async function(){
@@ -19718,6 +19722,90 @@ const CF_APP_VERSION='v2.6.34';
   renderSettingsView=async function(){cf333ClosePayroll();const out=await cf332Settings();const root=document.getElementById('settings-view');if(root&&!root.querySelector('.cf332-entry'))root.insertAdjacentHTML('afterbegin','<section class="section cf332-entry"><div class="section-header"><h2 class="section-title">📄 Mis nóminas</h2><button class="btn-primary" onclick="cf332Open()">Abrir centro de nóminas</button></div></section>');return out;};
   document.head.insertAdjacentHTML('beforeend',`<style>.cf332-warning{padding:12px;border-radius:12px;background:#fff2db;color:#80571c;font-size:12px;line-height:1.4}.cf332-summary{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:18px}.cf332-summary>div,.cf332-row{padding:14px;border:1px solid #e3e8e1;border-radius:16px;background:#fff}.cf332-summary small,.cf332-row small{display:block;color:#788378;font-size:10px}.cf332-summary b{display:block;margin-top:5px;font-size:16px}.cf332-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}.cf332-row b{font-size:13px;text-transform:capitalize}.cf332-row small{margin-top:4px;overflow-wrap:anywhere}.cf332-actions{grid-column:1/-1;display:flex;gap:14px;align-items:center;font-size:11px;color:#52785d}.cf332-actions label,.cf332-actions a{cursor:pointer;color:#52785d;font-weight:800}.cf332-actions input{display:none}@media(max-width:768px){.cf332-entry.section{display:none!important}}</style>`);
   document.head.insertAdjacentHTML('beforeend',`<style>@media(min-width:769px){#settings-view.cf333-payroll-open> :not(#cf332-panel){display:none!important}#settings-view #cf332-panel{position:static;inset:auto;overflow:visible;background:transparent;backdrop-filter:none}#settings-view #cf332-panel .cf329-sheet{box-sizing:border-box;width:100%;max-width:none;min-height:0;margin:0;padding:24px 0;background:transparent}#settings-view #cf332-panel .cf329-close{visibility:hidden}}</style>`);
+  /* v2.6.36: continuidad del patrimonio al cambiar de año. */
+  function cf336PatrimonyAtStart(data,month,year){
+    const target=year*12+month,accounts=(data.accounts||[]).filter(acc=>acc.includeInPatrimony!==false),names=new Set(accounts.map(acc=>acc.name));
+    const transactions=(data.transactions||[]).filter(t=>names.has(t.account));
+    const transfers=data.transfers||[],contributions=data.contributions||[],snapshots=data.monthlyPatrimony||{},repayments=data.receivablePayments||[];
+    const indexOfDate=value=>{const d=new Date(value);return Number.isFinite(d.getTime())?d.getFullYear()*12+d.getMonth():null;};
+    const entries=[...transactions.map(t=>indexOfDate(t.date)),...transfers.map(t=>indexOfDate(t.date)),...repayments.map(p=>indexOfDate(p.payment_date)),...contributions.map(c=>{const m=/^(\d{1,2})-(\d{4})$/.exec(c.month||'');return m&&Number(m[1])<12?Number(m[2])*12+Number(m[1]):null;})].filter(n=>n!==null&&n<target);
+    let value=accounts.reduce((sum,acc)=>sum+(Number(acc.initialBalance)||0),0),start=entries.length?Math.min(...entries):target;
+    let latestSnapshot=-Infinity;
+    for(const [key,amount] of Object.entries(snapshots)){const m=/^(\d{1,2})-(\d{4})$/.exec(key);if(!m||Number(m[1])>11||!Number.isFinite(Number(amount)))continue;const index=Number(m[2])*12+Number(m[1]);if(index<target&&index>latestSnapshot){latestSnapshot=index;value=Number(amount);start=index+1;}}
+    for(let index=start;index<target;index++){
+      for(const t of transactions){if(indexOfDate(t.date)!==index)continue;const amount=Number(t.grossAmount??t.amount)||0;if(t.type==='ingresos')value+=amount;else if(['gastos_personales','gastos_compartidos','inversiones'].includes(t.type))value-=amount;}
+      for(const p of repayments){if(indexOfDate(p.payment_date)===index&&names.has(p.account))value+=Number(p.amount)||0;}
+      for(const t of transfers){if(indexOfDate(t.date)!==index)continue;const from=names.has(t.from),to=names.has(t.to),amount=Number(t.amount)||0;if(from&&!to)value-=amount;else if(!from&&to)value+=amount;}
+      if(names.has('Santander Pareja')){const key=`${index%12}-${Math.floor(index/12)}`,c=contributions.find(item=>item.month===key);if(c)value+=(Number(c.partner)||0)+(Number(c.external)||0);}
+    }
+    return value;
+  }
+  getPatrimonyStartOfMonth=async function(month){return cf336PatrimonyAtStart(await getData(),month,currentYear);};
+  /* v2.6.37: cobros vinculados, sin alterar el gasto original. */
+  let cf337Cache=null,cf337CacheUser=null,cf337Unavailable=false;
+  const cf337Invalidate=invalidateCache;
+  invalidateCache=function(){cf337Cache=null;cf337CacheUser=null;cf337Invalidate();};
+  async function cf337Read(force=false){
+    if(!currentUser)return {debts:[],payments:[]};
+    if(!force&&cf337Cache&&cf337CacheUser===currentUser.id)return cf337Cache;
+    const userId=currentUser.id;
+    try{const result=await supabaseClient.rpc('receivable_v1_snapshot');if(result.error)throw result.error;if(currentUser?.id!==userId)throw new Error('La sesión ha cambiado');if(!Array.isArray(result.data?.debts)||!Array.isArray(result.data?.payments))throw new Error('Respuesta de deudas incompleta');cf337Unavailable=false;cf337CacheUser=userId;try{localStorage.setItem('cf337_installed_'+userId,'1');}catch(e){}return cf337Cache=result.data;}
+    catch(error){if(currentUser?.id===userId&&['42P01','PGRST202','PGRST205'].includes(error.code)){let wasInstalled=false;try{wasInstalled=localStorage.getItem('cf337_installed_'+userId)==='1';}catch(e){}if(wasInstalled)throw new Error('No se puede cargar el sistema de deudas. No se mostrarán saldos potencialmente incompletos.');cf337Unavailable=true;cf337CacheUser=userId;return cf337Cache={debts:[],payments:[]};}throw error;}
+  }
+  const cf337GetData=getData;
+  getData=async function(force=false){
+    const data=await cf337GetData(force);if(!currentUser)return data;
+    const {debts,payments}=await cf337Read(force),byDebt=new Map(debts.map(d=>[d.id,d])),paid=new Map();
+    payments.forEach(p=>{const debt=byDebt.get(p.receivable_id);if(debt)paid.set(debt.expense_id,(paid.get(debt.expense_id)||0)+Number(p.amount||0));});
+    return {...data,receivables:debts,receivablePayments:payments,transactions:(data.transactions||[]).map(t=>{const sum=paid.get(t.id)||0;if(!sum||t.type!=='gastos_personales')return t;const gross=Number(t.amount)||0;return {...t,grossAmount:gross,repaymentAmount:sum,amount:Math.max(0,Math.round((gross-sum)*100)/100)};})};
+  };
+  const cf337AccountItems=cf293AccountItems;
+  cf293AccountItems=function(data,accountName){const base=cf337AccountItems(data,accountName),repayments=(data.receivablePayments||[]).filter(p=>p.account===accountName).map(p=>({id:p.id,type:'devolucion',isReceivablePayment:true,date:p.payment_date,amount:Number(p.amount),account:p.account,description:'Devolución de gasto'}));return [...base,...repayments].sort((a,b)=>new Date(b.date)-new Date(a.date)).slice(0,6);};
+  const cf337AccountRow=cf264TransactionRow;
+  cf264TransactionRow=function(item){if(item.isReceivablePayment)return `<button class="cf264-movement" type="button" onclick="cf337Open()"><span class="cf264-movement-icon">💸</span><span class="cf264-movement-copy"><b>Devolución de gasto</b><small>No cuenta como ingreso · ${cf277Escape(item.date)}</small></span><strong style="color:#16834a">+${formatCurrency(item.amount)}</strong></button>`;if(item.repaymentAmount)return `<button class="cf264-movement" type="button" onclick="cf337Open()"><span class="cf264-movement-icon">${cf262TransactionIcon(item,'🛒')}</span><span class="cf264-movement-copy"><b>${cf277Escape(item.description||item.category||'Gasto')}</b><small>Pagado originalmente · ${formatCurrency(item.repaymentAmount)} recuperados</small></span><strong>−${formatCurrency(item.grossAmount)}</strong></button>`;return cf337AccountRow(item);};
+  const cf337MonthRow=cf288Row;
+  cf288Row=function(item,variant='month'){const html=cf337MonthRow(item,variant);if(!item.repaymentAmount)return html;return html.replace(formatCurrency(Math.abs(Number(item.amount)||0)),formatCurrency(Math.abs(Number(item.grossAmount)||0))).replace('</small>',` · neto ${formatCurrency(item.amount)}</small>`);};
+  const cf337EditTransaction=editTransaction;
+  editTransaction=async function(id){const data=await getData();if((data.receivables||[]).some(d=>d.expense_id===id)){showToast('Este gasto tiene deudas vinculadas y no se puede editar','error');return;}return cf337EditTransaction(id);};
+  const cf337DeleteTransaction=deleteTransaction;
+  deleteTransaction=async function(id){const data=await getData();if((data.receivables||[]).some(d=>d.expense_id===id)){showToast('No se puede eliminar un gasto con deudas vinculadas','error');throw new Error('Gasto con deudas vinculadas');}return cf337DeleteTransaction(id);};
+  function cf337Close(){document.getElementById('cf337-panel')?.remove();}
+  async function cf337Open(){
+    cf337Close();let data;try{data=await getData(true);}catch(error){showToast('No se pudieron cargar las deudas: '+error.message,'error');return;}
+    const esc=cf329Esc,debts=data.receivables||[],payments=data.receivablePayments||[],transactions=data.transactions||[];
+    const allocated=new Map();debts.forEach(d=>allocated.set(d.expense_id,(allocated.get(d.expense_id)||0)+Number(d.amount||0)));
+    const expenses=transactions.filter(t=>t.user_id===currentUser.id&&t.type==='gastos_personales'&&(Number(t.grossAmount??t.amount)||0)>(allocated.get(t.id)||0));
+    const accounts=(data.accounts||[]).filter(a=>!cf249IsShared(a)&&!['Broker','Exchange Crypto','Tarjeta de crédito'].includes(a.type));
+    const options=accounts.map(a=>`<option value="${esc(a.name)}">${esc(a.name)}</option>`).join('');
+    const now=new Date(),today=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;
+    const cards=debts.map(d=>{const list=payments.filter(p=>p.receivable_id===d.id),collected=list.reduce((s,p)=>s+Number(p.amount||0),0),pending=Math.max(0,Math.round((Number(d.amount)-Number(d.forgiven||0)-collected)*100)/100),expense=transactions.find(t=>t.id===d.expense_id),id=esc(d.id),history=list.map(p=>`<div class="cf337-payment"><span>${esc(p.payment_date)} · ${esc(p.account)} · ${formatCurrency(Number(p.amount))}</span><button onclick="cf337Reverse('${esc(p.id)}')">Anular cobro</button></div>`).join('');return `<article class="cf337-card"><div class="cf337-card-head"><div><b>${esc(d.debtor)}</b><small>${esc(expense?.description||'Gasto vinculado')} · ${esc(expense?.date||'')}</small></div><strong>${formatCurrency(pending)}</strong></div><div class="cf337-meta">Deuda ${formatCurrency(Number(d.amount))} · Cobrado ${formatCurrency(collected)}${Number(d.forgiven)?' · Perdonado '+formatCurrency(Number(d.forgiven)):''}</div>${history}${pending>0?`<div class="cf337-fields"><label>Importe cobrado<input id="cf337-amount-${id}" type="number" min="0.01" step="0.01" max="${pending}" value="${pending.toFixed(2)}"></label><label>Fecha<input id="cf337-date-${id}" type="date" value="${today}"></label><label>Cuenta<select id="cf337-account-${id}">${options}</select></label></div><div class="cf337-buttons"><button onclick="cf337Collect('${id}')">Registrar cobro</button><button onclick="cf337Forgive('${id}',${pending})">Perdonar pendiente</button></div>`:'<small class="cf337-settled">Sin importe pendiente</small>'}${!list.length?`<div class="cf337-buttons"><button onclick="cf337Delete('${id}')">Eliminar deuda</button></div>`:''}</article>`;}).join('');
+    const choices=expenses.map(t=>`<option value="${esc(t.id)}">${esc(t.date)} · ${esc(t.description||t.category)} · ${formatCurrency(Number(t.grossAmount??t.amount))} (libre ${formatCurrency(Number(t.grossAmount??t.amount)-(allocated.get(t.id)||0))})</option>`).join('');
+    document.body.insertAdjacentHTML('beforeend',`<div id="cf337-panel" class="cf329-overlay"><main class="cf329-sheet"><header class="cf329-head"><button onclick="cf337Close()" aria-label="Volver"><i class="fas fa-arrow-left"></i></button><span><small>MOVIMIENTOS</small><h2>Me deben</h2></span><button class="cf329-close" onclick="cf337Close()" aria-label="Cerrar">&times;</button></header><p class="cf329-intro">Añade una deuda a un gasto ya registrado. Cada cobro aumenta la cuenta elegida y reduce el gasto del mes original; no cuenta como ingreso.</p>${cf337Unavailable?'<div class="cf337-card">Falta instalar el SQL de deudas en Supabase. No se ha modificado ningún dato.</div>':`<section class="cf337-card"><b>Añadir deuda</b><div class="cf337-fields"><label>Gasto<select id="cf337-expense">${choices||'<option value="">No hay gastos disponibles</option>'}</select></label><label>Persona<input id="cf337-debtor" maxlength="120" placeholder="Nombre"></label><label>Importe que te debe<input id="cf337-new-amount" type="number" min="0.01" step="0.01"></label></div><div class="cf337-buttons"><button onclick="cf337Create()">Guardar deuda</button></div></section><section class="cf329-list">${cards||'<div class="cf329-empty">Todavía no tienes deudas registradas.</div>'}</section>`}</main></div>`);
+    const intro=document.querySelector('#cf337-panel .cf329-intro');if(intro)intro.textContent+=' En los resúmenes verás el gasto neto; en el historial puede mostrarse el importe pagado junto al neto. Para editar o eliminar el gasto, anula primero los cobros y elimina las deudas vinculadas.';
+    const debtCards=document.querySelectorAll('#cf337-panel .cf329-list > .cf337-card');debts.forEach((d,i)=>{if(!(Number(d.forgiven)>0)||!debtCards[i])return;const button=document.createElement('button');button.textContent='Recuperar deuda perdonada';button.className='cf337-restore';button.onclick=()=>cf337Unforgive(d.id);debtCards[i].appendChild(button);});
+  }
+  let cf337Busy=false;
+  let cf337PendingMemory=null;
+  function cf337RequestKey(name,args){
+    const intent=JSON.stringify([name,args]),storageKey='cf337_request_'+currentUser.id;let previous=cf337PendingMemory?.userId===currentUser.id?cf337PendingMemory:null;
+    try{previous=JSON.parse(sessionStorage.getItem(storageKey)||'null')||previous;}catch(e){}
+    if(previous&&previous.intent!==intent)throw new Error('Hay una operación sin confirmar. Vuelve a intentar la misma operación para comprobarla antes de registrar otra.');
+    if(!previous){const bytes=new Uint8Array(16);crypto.getRandomValues(bytes);bytes[6]=(bytes[6]&15)|64;bytes[8]=(bytes[8]&63)|128;const hex=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');previous={intent,userId:currentUser.id,id:`${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`};cf337PendingMemory=previous;try{sessionStorage.setItem(storageKey,JSON.stringify(previous));}catch(e){}}
+    return previous.id;
+  }
+  function cf337ClearRequest(){cf337PendingMemory=null;try{sessionStorage.removeItem('cf337_request_'+currentUser.id);}catch(e){}}
+  async function cf337Rpc(name,args){if(cf337Busy)return;cf337Busy=true;const guarded=['receivable_v1_create','receivable_v1_collect'].includes(name);try{const payload=guarded?{...args,p_request_id:cf337RequestKey(name,args)}:args;const result=await supabaseClient.rpc(name,payload);if(result.error){if(guarded&&/^(P0001|22|23)/.test(result.error.code||''))cf337ClearRequest();throw result.error;}if(guarded)cf337ClearRequest();invalidateCache();showToast('Guardado correctamente','success');await cf337Open();}catch(error){showToast('No se pudo confirmar. Comprueba el historial y, si es necesario, repite la misma operación: '+error.message,'error');}finally{cf337Busy=false;}}
+  async function cf337Create(){const expense=document.getElementById('cf337-expense')?.value,debtor=document.getElementById('cf337-debtor')?.value.trim(),amount=Number(document.getElementById('cf337-new-amount')?.value);if(!expense||!debtor||!(amount>0)){showToast('Completa el gasto, la persona y el importe','error');return;}await cf337Rpc('receivable_v1_create',{p_expense:expense,p_debtor:debtor,p_amount:amount});}
+  async function cf337Collect(id){const amount=Number(document.getElementById('cf337-amount-'+id)?.value),date=document.getElementById('cf337-date-'+id)?.value,account=document.getElementById('cf337-account-'+id)?.value;if(!(amount>0)||!date||!account){showToast('Completa importe, fecha y cuenta','error');return;}await cf337Rpc('receivable_v1_collect',{p_receivable:id,p_amount:amount,p_date:date,p_account:account});}
+  async function cf337Forgive(id,amount){if(confirm('¿Perdonar todo el importe pendiente? Seguirá contando como gasto y ya no aparecerá como pendiente de cobrar.'))await cf337Rpc('receivable_v1_forgive',{p_receivable:id,p_amount:amount});}
+  async function cf337Unforgive(id){if(confirm('¿Volver a marcar como pendiente el importe perdonado?'))await cf337Rpc('receivable_v1_unforgive',{p_receivable:id});}
+  async function cf337Reverse(id){if(confirm('¿Anular este cobro? Se revertirá el aumento del saldo y volverá a estar pendiente.'))await cf337Rpc('receivable_v1_reverse_payment',{p_payment:id});}
+  async function cf337Delete(id){if(confirm('¿Eliminar esta deuda? El gasto original no se modificará.'))await cf337Rpc('receivable_v1_delete',{p_receivable:id});}
+  const cf337MobileMore=renderMobileMore;
+  renderMobileMore=function(){cf337MobileMore();const page=document.querySelector('.cf207-page');if(!page||page.querySelector('.cf337-entry'))return;const section=document.createElement('section');section.className='cf207-section cf337-entry';section.innerHTML='<div class="cf207-section-title">Pendientes</div><div class="cf207-panel"><button class="cf207-row" onclick="cf337Open()"><span class="cf207-icon" style="background:#eff1fb;color:#6576a9"><i class="fas fa-hand-holding-dollar"></i></span><span class="cf207-row-main"><span class="cf207-row-title">Me deben</span><span class="cf207-row-sub">Deudas y devoluciones</span></span><i class="fas fa-chevron-right"></i></button></div>';page.appendChild(section);};
+  const cf337Settings=renderSettingsView;
+  renderSettingsView=async function(){const out=await cf337Settings(),root=document.getElementById('settings-view');if(root&&!root.querySelector('.cf337-entry'))root.insertAdjacentHTML('afterbegin','<section class="section cf337-entry"><div class="section-header"><h2 class="section-title">🤝 Me deben</h2><button class="btn-primary" onclick="cf337Open()">Gestionar deudas</button></div></section>');return out;};
+  document.head.insertAdjacentHTML('beforeend',`<style>.cf337-card{padding:16px;border:1px solid #e3e8e1;border-radius:17px;background:#fff;margin-top:12px}.cf337-card-head{display:flex;justify-content:space-between;gap:12px}.cf337-card-head small,.cf337-meta{display:block;color:#79847a;font-size:11px;margin-top:5px}.cf337-card-head strong{white-space:nowrap}.cf337-fields{display:grid;gap:9px;margin-top:12px}.cf337-fields label{font-size:11px;color:#718073;font-weight:800}.cf337-fields input,.cf337-fields select{display:block;box-sizing:border-box;width:100%;margin-top:4px;padding:10px;border:1px solid #dfe5dc;border-radius:10px;background:white;font-size:16px}.cf337-buttons{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.cf337-buttons button,.cf337-payment button{padding:9px 12px;border:0;border-radius:10px;background:#edf3ea;color:#426c4d;font-weight:800}.cf337-payment{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 0;border-top:1px solid #eef0ec;font-size:11px}.cf337-settled{display:block;margin-top:12px;color:#63866b}@media(max-width:768px){.cf337-entry.section{display:none!important}}</style>`);
   initializeApp();
   </script>
 </body>
