@@ -8013,7 +8013,7 @@ function renderDistributionChart(normal, investments, shared) {
       monthSelector.innerHTML = MONTHS.map((month, index) => {
         const shortMonth = month.substring(0, 3); 
         const isActive = index === currentMonth;
-        const isRealToday = index === realTodayMonth;
+        const isRealToday = index === realTodayMonth && currentYear === new Date().getFullYear();
 
         return `
           <button class="month-btn ${isActive ? 'active' : ''} ${isRealToday ? 'real-today' : ''}" 
@@ -17849,7 +17849,7 @@ function getPublicPrioColors(prio) {
   const renderMobileMoreV257Wallet=renderMobileMore;
   renderMobileMore=function(){renderMobileMoreV257Wallet();cf257GetWalletPending().then(pending=>{const panel=document.querySelector('.cf207-page .cf207-panel');if(!panel||panel.querySelector('.cf257-profile-wallet'))return;panel.insertAdjacentHTML('beforeend',`<button class="cf207-row cf257-profile-wallet" onclick="cf257OpenPending()"><span class="cf207-icon" style="background:#eff1ee;color:#3c4b43"><i class="fab fa-apple"></i></span><span class="cf207-row-main"><span class="cf207-row-title">Pagos de Apple Wallet ${cf257PendingBadge(pending.length)}</span><span class="cf207-row-sub">${pending.length?'Tienes pagos pendientes de validar':'Configura la captura automática con Atajos'}</span></span><i class="fas fa-chevron-right"></i></button>`);});};
   /* v2.5.47 — Marcas vectoriales nítidas, sin favicons. */
-const CF_APP_VERSION='v2.6.38';
+const CF_APP_VERSION='v2.6.39';
   document.head.insertAdjacentHTML('beforeend', `<style>.cf262-brand img{image-rendering:auto;filter:contrast(1.08) saturate(1.12)}.cf262-fallback{opacity:1!important;color:#334138!important}.no-attachment-icon.cf263-merchant-slot{opacity:1!important;color:#334138!important}@media(min-width:769px){.no-attachment-icon.cf263-merchant-slot{background:#fff!important;box-shadow:0 1px 4px rgba(35,47,38,.09)!important}.no-attachment-icon.cf263-merchant-slot .cf262-fallback{font-size:14px!important}.cf265-desktop-version{margin:30px 4px 14px;text-align:center;color:#a0a7a0;font-size:10px;font-weight:800;letter-spacing:.5px}}@media(max-width:768px){.cf265-mobile-version{margin:26px 0 calc(22px + env(safe-area-inset-bottom,0px));text-align:center;color:#9ca49d;font-size:10px;font-weight:800;letter-spacing:.55px}.cf262-brand img{padding:2px!important}}</style>`);
   const renderSettingsViewV265=renderSettingsView;
   renderSettingsView=async function(){const output=await renderSettingsViewV265();if(window.innerWidth>768){const root=document.getElementById('settings-view');if(root&&!root.querySelector('.cf265-desktop-version'))root.insertAdjacentHTML('beforeend',`<div class="cf265-desktop-version">Control Financiero · ${CF_APP_VERSION}</div>`);}return output;};
@@ -19807,6 +19807,36 @@ const CF_APP_VERSION='v2.6.38';
   const cf337Settings=renderSettingsView;
   renderSettingsView=async function(){const out=await cf337Settings(),root=document.getElementById('settings-view');if(root&&!root.querySelector('.cf337-entry'))root.insertAdjacentHTML('afterbegin','<section class="section cf337-entry"><div class="section-header"><h2 class="section-title">🤝 Me deben</h2><button class="btn-primary" onclick="cf337Open()">Gestionar deudas</button></div></section>');return out;};
   document.head.insertAdjacentHTML('beforeend',`<style>.cf337-card{padding:16px;border:1px solid #e3e8e1;border-radius:17px;background:#fff;margin-top:12px}.cf337-card-head{display:flex;justify-content:space-between;gap:12px}.cf337-card-head small,.cf337-meta{display:block;color:#79847a;font-size:11px;margin-top:5px}.cf337-card-head strong{white-space:nowrap}.cf337-fields{display:grid;gap:9px;margin-top:12px}.cf337-fields label{font-size:11px;color:#718073;font-weight:800}.cf337-fields input,.cf337-fields select{display:block;box-sizing:border-box;width:100%;margin-top:4px;padding:10px;border:1px solid #dfe5dc;border-radius:10px;background:white;font-size:16px}.cf337-buttons{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.cf337-buttons button,.cf337-payment button{padding:9px 12px;border:0;border-radius:10px;background:#edf3ea;color:#426c4d;font-weight:800}.cf337-payment{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 0;border-top:1px solid #eef0ec;font-size:11px}.cf337-settled{display:block;margin-top:12px;color:#63866b}@media(max-width:768px){.cf337-entry.section{display:none!important}}</style>`);
+  /* v2.6.39: selección explícita de año en la vista mensual. */
+  let cf339ChangingYear=false;
+  function cf339RenderYearControl(mobile){
+    const anchor=document.querySelector(mobile?'.cf276-page .cf276-month-switch':'#monthly-view #month-selector');if(!anchor)return;
+    const parent=anchor.parentElement;if(!parent)return;parent.querySelector('.cf339-year-control')?.remove();
+    const actual=new Date().getFullYear(),first=Math.min(2000,currentYear,actual-5),last=Math.max(actual+5,currentYear),options=[];
+    for(let year=first;year<=last;year++)options.push(`<option value="${year}" ${year===currentYear?'selected':''}>${year}</option>`);
+    const months=mobile?`<span>Mes</span><select aria-label="Seleccionar mes" onchange="cf339SetMonth(this.value)">${MONTHS.map((name,index)=>`<option value="${index}" ${index===currentMonth?'selected':''}>${name}</option>`).join('')}</select>`:'';
+    const container=document.createElement('div');container.className='cf339-year-control';container.innerHTML=`${months}<span>Año</span><button type="button" onclick="cf339SetYear(currentYear-1)" aria-label="Año anterior"><i class="fas fa-chevron-left"></i></button><select aria-label="Seleccionar año" onchange="cf339SetYear(this.value)">${options.join('')}</select><button type="button" onclick="cf339SetYear(currentYear+1)" aria-label="Año siguiente"><i class="fas fa-chevron-right"></i></button>`;
+    if(mobile)anchor.after(container);else anchor.before(container);
+  }
+  async function cf339SetYear(value){
+    const year=Number(value);if(!Number.isInteger(year)||year<1900||year>2100||cf339ChangingYear)return;
+    if(year===currentYear)return;cf339ChangingYear=true;currentYear=year;
+    try{if(window.innerWidth<=768){await renderMobileMonthly();cf272UnifyMonthHeader('monthly');renderMobileNavigation('monthly');}else await renderMonthlyView();}
+    catch(error){console.error(error);showToast('No se pudo actualizar la vista del año','error');}
+    finally{cf339ChangingYear=false;}
+  }
+  async function cf339SetMonth(value){
+    const month=Number(value);if(!Number.isInteger(month)||month<0||month>11||cf339ChangingYear)return;
+    if(month===currentMonth)return;cf339ChangingYear=true;currentMonth=month;
+    try{await renderMobileMonthly();cf272UnifyMonthHeader('monthly');renderMobileNavigation('monthly');}
+    catch(error){console.error(error);showToast('No se pudo actualizar la vista del mes','error');}
+    finally{cf339ChangingYear=false;}
+  }
+  const cf339MonthlyDesktop=renderMonthlyView;
+  renderMonthlyView=async function(){const result=await cf339MonthlyDesktop();if(window.innerWidth>768)cf339RenderYearControl(false);return result;};
+  const cf339MonthlyMobile=renderMobileMonthly;
+  renderMobileMonthly=async function(){const result=await cf339MonthlyMobile();if(window.innerWidth<=768)cf339RenderYearControl(true);return result;};
+  document.head.insertAdjacentHTML('beforeend',`<style>.cf339-year-control{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:6px;margin:0 0 10px;color:#778177;font-size:11px;font-weight:850}.cf339-year-control span{margin-right:3px}.cf339-year-control button,.cf339-year-control select{height:34px;border:1px solid #e3e8e1;border-radius:10px;background:#fff;color:#405547;font:800 12px inherit}.cf339-year-control button{width:34px}.cf339-year-control select{min-width:76px;padding:0 8px;text-align:center}@media(max-width:768px){.cf339-year-control{margin:-7px 1px 17px}.cf339-year-control button,.cf339-year-control select{height:32px;background:#f5f7f3}}</style>`);
   initializeApp();
   </script>
 </body>
